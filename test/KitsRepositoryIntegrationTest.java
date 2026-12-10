@@ -20,7 +20,7 @@ public final class KitsRepositoryIntegrationTest {
         int webPort = findAvailablePort();
         KitsServer server = new KitsServer();
         server.MainConfig = new Json.JsonObject()
-                .put("serverHost", "127.0.0.1")
+                .put("serverHost", "0.0.0.0")
                 .put("serverPort", port)
                 .put("webHost", "127.0.0.1")
                 .put("webPort", webPort)
@@ -40,6 +40,7 @@ public final class KitsRepositoryIntegrationTest {
 
         try {
             waitForServer(root.resolve("config").resolve("server_public.key"), port, serverFailure);
+            waitForLog(root.resolve("logs").resolve("main.log"), "0.0.0.0:" + port, serverFailure);
             runRepositoryCommands(root, port);
             System.out.println("KitsRepositoryIntegrationTest: OK");
         } finally {
@@ -138,6 +139,18 @@ public final class KitsRepositoryIntegrationTest {
             }
         }
         throw new AssertionError("server did not start listening");
+    }
+
+    private static void waitForLog(Path logFile, String expected, AtomicReference<Throwable> serverFailure)
+            throws Exception {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            Throwable failure = serverFailure.get();
+            if (failure != null) throw new AssertionError("server failed to start", failure);
+            if (Files.exists(logFile) && Files.readString(logFile).contains(expected)) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("SQLog did not record the LAN TCP bind address");
     }
 
     private static void check(boolean condition, String message) {

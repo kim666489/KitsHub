@@ -5,16 +5,23 @@ import com.sun.net.httpserver.HttpsServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet4Address;
 import java.net.InetSocketAddress;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.Enumeration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -22,6 +29,8 @@ import java.util.concurrent.Executors;
 import java.security.GeneralSecurityException;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
+import sqlog.SQLog;
+import sqlog.SQLogError;
 
 /** ให้บริการหน้าเว็บ, REST API และ Git smart HTTP บนพอร์ตแยก */
 public final class KitsWebServer implements AutoCloseable {
@@ -62,6 +71,7 @@ public final class KitsWebServer implements AutoCloseable {
         if (!tlsEnabled && !InetAddress.getByName(host).isLoopbackAddress()) {
             throw new IOException("web TLS is required when binding outside localhost");
         }
+        if (tlsEnabled) ensureTlsKeystore();
         InetSocketAddress address = new InetSocketAddress(host, port);
         if (tlsEnabled) {
             HttpsServer https = HttpsServer.create(address, 64);
@@ -80,6 +90,7 @@ public final class KitsWebServer implements AutoCloseable {
         started = true;
         System.out.println("[Log] KitsHub web listening on " + (tlsEnabled ? "https" : "http")
                 + "://" + host + ":" + port);
+        logInfo("web.listen", (tlsEnabled ? "https" : "http") + "://" + host + ":" + port);
     }
 
     @Override
@@ -362,7 +373,7 @@ public final class KitsWebServer implements AutoCloseable {
     private SSLContext loadTlsContext() throws IOException {
         String keystorePath = config.optString("webKeyStore", "");
         String password = System.getenv("KITSHUB_WEB_KEYSTORE_PASSWORD");
-        if (password == null) password = config.optString("webKeyStorePassword", "");
+        if (password == null || password.isBlank()) password = config.optString("webKeyStorePassword", "");
         if (keystorePath.isBlank() || password.isBlank()) {
             throw new IOException("TLS is enabled but webKeyStore or keystore password is missing");
         }
@@ -380,6 +391,168 @@ public final class KitsWebServer implements AutoCloseable {
             return context;
         } catch (GeneralSecurityException e) {
             throw new IOException("unable to initialize web TLS", e);
+        }
+    }
+
+    private void ensureTlsKeystore() throws IOException {
+        String configuredPath = config.optString("webKeyStore", "");
+        boolean configChanged = false;
+        if (configuredPath.isBlank()) {
+            configuredPath = "config/web-keystore.p12";
+            config.put("webKeyStore", configuredPath);
+            configChanged = true;
+        }
+
+        Path storePath = Path.of(configuredPath);
+        if (!storePath.isAbsolute()) storePath = applicationRoot.resolve(storePath).normalize();
+        String environmentPassword = System.getenv("KITSHUB_WEB_KEYSTORE_PASSWORD");
+        String password = environmentPassword == null || environmentPassword.isBlank()
+                ? config.optString("webKeyStorePassword", "") : environmentPassword;
+        boolean storeExists = Files.isRegularFile(storePath);
+        if (Files.exists(storePath) && !storeExists) {
+            throw new IOException("TLS keystore path is not a regular file: " + storePath);
+        }
+        boolean generatedPassword = password.isBlank() && !storeExists;
+        if (generatedPassword) password = generateKeystorePassword();
+        if (storeExists && password.isBlank()) {
+            throw new IOException("TLS keystore password is missing; set KITSHUB_WEB_KEYSTORE_PASSWORD");
+        }
+
+        if (!storeExists) {
+            generateKeystore(storePath, password);
+            System.out.println("[Log] Generated self-signed LAN TLS certificate: " + storePath);
+            logInfo("web.tls", "Generated self-signed TLS keystore at " + storePath);
+            if (environmentPassword == null || environmentPassword.isBlank()) {
+                config.put("webKeyStorePassword", password);
+                configChanged = true;
+            }
+        }
+
+        if (configChanged) saveConfig();
+    }
+
+    private void generateKeystore(Path storePath, String password) throws IOException {
+        Path parent = storePath.getParent();
+        if (parent == null) throw new IOException("TLS keystore must have a parent directory");
+        Files.createDirectories(parent);
+        if (Files.isSymbolicLink(parent) || Files.isSymbolicLink(storePath)) {
+            throw new IOException("TLS keystore path cannot use symbolic links");
+        }
+
+        Path temporary = Files.createTempFile(parent, ".kitshub-keystore-", ".p12");
+        try {
+            Files.delete(temporary);
+            List<String> subjectAlternativeNames = new ArrayList<>();
+            subjectAlternativeNames.add("DNS:localhost");
+            subjectAlternativeNames.add("IP:127.0.0.1");
+            try {
+                Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+                if (interfaces != null) {
+                    while (interfaces.hasMoreElements()) {
+                        NetworkInterface networkInterface = interfaces.nextElement();
+                        Enumeration<InetAddress> addresses = networkInterface.getInetAddresses();
+                        while (addresses.hasMoreElements()) {
+                            InetAddress address = addresses.nextElement();
+                            if (address instanceof Inet4Address && !address.isLoopbackAddress()
+                                    && !address.isLinkLocalAddress()) {
+                                String san = "IP:" + address.getHostAddress();
+                                if (!subjectAlternativeNames.contains(san)) subjectAlternativeNames.add(san);
+                            }
+                        }
+                    }
+                }
+            } catch (SocketException e) {
+                throw new IOException("unable to detect LAN addresses for TLS certificate", e);
+            }
+
+            List<String> command = List.of(
+                    "keytool", "-genkeypair", "-noprompt",
+                    "-alias", "kitshub",
+                    "-keyalg", "RSA",
+                    "-keysize", "2048",
+                    "-validity", "3650",
+                    "-storetype", "PKCS12",
+                    "-keystore", temporary.toString(),
+                    "-storepass:env", "KITSHUB_KEYSTORE_PASSWORD",
+                    "-keypass:env", "KITSHUB_KEYSTORE_PASSWORD",
+                    "-dname", "CN=KitsHub, OU=KitsHub, O=KitsHub, L=Local, ST=Local, C=TH",
+                    "-ext", "SAN=" + String.join(",", subjectAlternativeNames));
+            ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
+            builder.environment().put("KITSHUB_KEYSTORE_PASSWORD", password);
+            Process process = builder.start();
+            try {
+                if (!process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    throw new IOException("keytool timed out while creating the TLS keystore");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                process.destroyForcibly();
+                throw new IOException("interrupted while creating the TLS keystore", e);
+            }
+            byte[] output;
+            try (InputStream stream = process.getInputStream()) {
+                output = stream.readAllBytes();
+            }
+            if (process.exitValue() != 0) {
+                throw new IOException("keytool failed to create TLS keystore: "
+                        + new String(output, StandardCharsets.UTF_8).trim());
+            }
+            try {
+                Files.move(temporary, storePath, StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temporary, storePath);
+            }
+            setPrivatePermissions(storePath);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    private String generateKeystorePassword() {
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private void saveConfig() throws IOException {
+        Path configPath = applicationRoot.resolve("config").resolve("config.json");
+        Files.createDirectories(configPath.getParent());
+        Path temporary = Files.createTempFile(configPath.getParent(), "config-", ".tmp");
+        try {
+            Files.writeString(temporary, config.toString(4), StandardCharsets.UTF_8);
+            setPrivatePermissions(temporary);
+            try {
+                Files.move(temporary, configPath, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temporary, configPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        setPrivatePermissions(configPath);
+    }
+
+    private static void setPrivatePermissions(Path path) throws IOException {
+        try {
+            Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions
+                    .fromString("rw-------"));
+        } catch (UnsupportedOperationException ignored) {
+            // Windows does not expose POSIX permission bits.
+        }
+    }
+
+    private void logInfo(String action, String message) throws IOException {
+        Path logDirectory = applicationRoot.resolve("logs");
+        Files.createDirectories(logDirectory);
+        SQLogError result = SQLog.logInfo(action, message);
+        if (result == SQLogError.NOT_OPEN) {
+            result = SQLog.loadLogs(logDirectory);
+            if (result == SQLogError.SUCCESS) result = SQLog.logInfo(action, message);
+        }
+        if (result != SQLogError.SUCCESS) {
+            throw new IOException("SQLog write failed: " + result);
         }
     }
 

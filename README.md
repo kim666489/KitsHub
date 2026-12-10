@@ -26,6 +26,7 @@ KitsHub เหมาะกับการทดลองและใช้งา
 - หน้าเว็บภาษาไทยสำหรับ login, สร้างและเลือก repository, ดูไฟล์/commit, จัดการสมาชิก, issues, pull requests และ notifications
 - เก็บ issues, comments, pull request metadata, reviews และ notifications แยกตาม repository
 - มี CLI สำหรับจัดการ repository/ไฟล์แบบเดิม, audit log และ backup/restore
+- สร้าง config เริ่มต้นเมื่อยังไม่มี, migrate config เดิมให้รองรับ LAN และบันทึก server lifecycle/connection/error ลง SQLog ใน `logs/main.log`
 - บริการเว็บ bind ที่ `127.0.0.1` เป็นค่าเริ่มต้น และบังคับใช้ TLS หากจะ bind เว็บนอก loopback
 
 **ข้อจำกัดของรุ่นนี้:** Pull request เก็บข้อมูลหัวข้อ รายละเอียด และชื่อ branch ต้นทาง/ปลายทาง แต่ยังไม่เปรียบเทียบ diff หรือ merge branch ให้อัตโนมัติ การจัดการ collaboration ผ่านหน้าเว็บ/API เป็น metadata ไม่ใช่ระบบ issue-tracking ที่มี workflow เต็มรูปแบบ
@@ -94,7 +95,7 @@ git --version
    java '-Dfile.encoding=UTF-8' -cp ".\bin;.\libs" Main server
    ```
 
-   ตามค่าเริ่มต้น TCP ใช้ `127.0.0.1:6000` และเว็บ UI/API/Git HTTP ใช้ `http://127.0.0.1:8080`.
+   หากยังไม่มี `config/config.json` โปรแกรมจะสร้าง config เริ่มต้นให้อัตโนมัติ โดย TCP bind ที่ `0.0.0.0:6000` และเว็บ UI/API/Git HTTP ใช้ HTTPS ที่ `https://0.0.0.0:8080`. เมื่อ TLS keystore ยังไม่มี server จะสร้าง self-signed certificate พร้อม SAN ของ IP interfaces ที่ตรวจพบ แล้วบันทึก config และ keystore ให้เอง. จากอุปกรณ์อื่นให้ใช้ IP ของ NAS เช่น `https://192.168.1.63:8080`; KitsClient บนอุปกรณ์อื่นต้องตั้ง `targetHost` เป็น IP/DNS ของ NAS ไม่ใช่ `127.0.0.1`.
 
 4. เปิด PowerShell อีกหน้าต่างแล้วสมัครบัญชี:
 
@@ -104,7 +105,7 @@ git --version
 
    ป้อน username และ password เมื่อโปรแกรมถาม หากเป็น client บนอีกเครื่อง ให้นำ `config\server_public.key` จาก server ไปใส่ในโฟลเดอร์ `config` ของ client ก่อนสมัคร/ล็อกอิน ห้ามแทนที่หรือเผยแพร่ private key
 
-5. เปิด `http://127.0.0.1:8080` ในเบราว์เซอร์ แล้วล็อกอินด้วยบัญชี KitsHub
+5. เปิด `https://localhost:8080` ในเบราว์เซอร์ แล้วล็อกอินด้วยบัญชี KitsHub. Certificate ที่สร้างเองอาจทำให้ browser เตือนจนกว่าจะ trust certificate
 
 ### Linux
 
@@ -120,7 +121,7 @@ java -Dfile.encoding=UTF-8 -cp "./bin:./libs" Main server
 java -Dfile.encoding=UTF-8 -cp "./bin:./libs" Main client reg
 ```
 
-จากนั้นเปิดเว็บที่ `http://127.0.0.1:8080` ตามค่าเริ่มต้น
+จากนั้นเปิดเว็บที่ `https://<NAS-IP>:8080`; config เริ่มต้นเปิด TLS และสร้าง keystore ให้อัตโนมัติเมื่อเริ่ม server ครั้งแรก
 
 ### สร้าง repository
 
@@ -144,10 +145,11 @@ http[s]://<web-host>:<web-port>/git/<owner>/<repository>.git
 ตัวอย่าง clone repository ของผู้ใช้ `alice`:
 
 ```powershell
-git clone http://127.0.0.1:8080/git/alice/demo.git
+git clone https://127.0.0.1:8080/git/alice/demo.git
 ```
 
 สำหรับ private repository Git จะถาม credentials; ใช้ username/password ของ KitsHub. Public repository เปิดให้อ่านได้โดยไม่ล็อกอิน. `push` ต้องเป็นเจ้าของ repository หรือ collaborator ที่มี role `writer`; `reader` อ่าน/clone ได้แต่ push ไม่ได้
+เมื่อใช้ self-signed certificate ให้ติดตั้ง certificate/CA ให้ Git trust ก่อนใช้งาน แทนการปิดการตรวจ certificate ใน production.
 
 หลังแก้ไฟล์ใน working tree ให้ commit และ push ตาม workflow Git ปกติ:
 
@@ -213,22 +215,28 @@ restore ต้องระบุ destination directory ที่ยังไม�
 | --- | --- | --- |
 | `debug` | `false` ในตัวอย่าง | เปิดข้อความ debug |
 | `targetHost`, `targetPort` | `127.0.0.1`, `6000` | ปลายทางที่ KitsClient เชื่อมต่อ |
-| `serverHost`, `serverPort` | `127.0.0.1`, `6000` | interface/port ของ TCP server |
+| `serverHost`, `serverPort` | `0.0.0.0`, `6000` | interface/port ของ TCP server |
 | `MaxUserThread` | `10` | จำนวน worker สำหรับ TCP connections |
-| `webHost`, `webPort` | `127.0.0.1`, `8080` | interface/port ของเว็บ, API และ Git HTTP |
+| `webHost`, `webPort` | `0.0.0.0`, `8080` | interface/port ของเว็บ, API และ Git HTTP |
 | `webThreads` | `8` | จำนวน worker สำหรับเว็บ |
-| `webTlsEnabled` | `false` | เปิด HTTPS เมื่อกำหนด keystore |
-| `webKeyStore` | ว่าง | พาธ PKCS12 keystore; พาธสัมพัทธ์อิง root ของแอป |
+| `webTlsEnabled` | `true` | เปิด HTTPS; สร้าง self-signed keystore อัตโนมัติเมื่อยังไม่มี |
+| `webKeyStore` | ว่างก่อน server เริ่มครั้งแรก | พาธ PKCS12 keystore; ค่าเริ่มต้นหลัง bootstrap คือ `config/web-keystore.p12` |
 | `webKeyStoreType` | `PKCS12` | ชนิด keystore |
 | `webKeyStorePassword` | ว่าง | password ของ keystore; แนะนำให้ใช้ environment variable แทน |
 | `gitHttpBackend` | ว่าง | พาธ `git-http-backend`; ว่างเพื่อค้นหาจาก Git installation |
 | `maxTransferBytes` | `1073741824` | ขีดจำกัด transfer เป็น byte (1 GiB) สำหรับ server-side Git/ข้อมูล |
 
-ตั้ง password ของ keystore ผ่าน environment variable `KITSHUB_WEB_KEYSTORE_PASSWORD` ได้ โดยค่านี้มีลำดับความสำคัญเหนือ `webKeyStorePassword` ในไฟล์ config
+ตั้ง password ของ keystore ผ่าน environment variable `KITSHUB_WEB_KEYSTORE_PASSWORD` ได้ โดยค่านี้มีลำดับความสำคัญเหนือ `webKeyStorePassword` ในไฟล์ config. เมื่อโปรแกรมสุ่ม password และสร้าง keystore ให้อัตโนมัติ จะเก็บ password ใน `config/config.json` ซึ่งจำกัด permission เป็น owner-only บนระบบ POSIX.
 
-สำหรับ Linux ใช้ `bash setupTLS.sh` เพื่อเปิด TLS ผ่านเมนูจัดการสอดคล้องกับ `config/config.json` ของ KitsHub. เลือก `[4] Enable TLS` เพื่อสร้าง keystore ให้อัตโนมัติหากยังไม่มี แล้วตั้งค่า TLS และ `webHost` เป็น `0.0.0.0`; เมื่อปิด TLS จะคืน `webHost` เป็น `127.0.0.1` เพื่อไม่เปิด plain HTTP ออกเครือข่าย
+สำหรับ Linux ใช้ `bash setupTLS.sh` เพื่อเปิด TLS ผ่านเมนูจัดการสอดคล้องกับ `config/config.json` ของ KitsHub. เลือก `[4] Enable TLS` เพื่อสร้าง keystore ให้อัตโนมัติหากยังไม่มี แล้วตั้งค่า TLS และ `webHost` เป็น `0.0.0.0`; certificate ที่สร้างใหม่จะใส่ SAN ของ IPv4 ที่เครื่องมีขณะสร้าง เพื่อให้ URL แบบ IP ใช้งานได้ เมื่อปิด TLS จะคืน `webHost` เป็น `127.0.0.1` เพื่อไม่เปิด plain HTTP ออกเครือข่าย
 
-เมื่อ `webTlsEnabled` เป็น `false` server จะไม่ยอม bind เว็บกับ address ที่ไม่ใช่ loopback. หากต้องการเปิดให้เครื่องอื่นเชื่อมต่อ:
+หลังเปิด TLS เมนูจะแสดง LAN URL ที่ตรวจพบ เช่น `https://192.168.1.63:8080`. หาก browser เตือน certificate ให้ตรวจว่ากำลังใช้ IP ที่แสดงไว้; certificate ที่สร้างเองยังไม่ trusted โดยอัตโนมัติ ต้องติดตั้ง certificate/CA ให้ trusted หากต้องการเอาคำเตือนออก. หากเชื่อมต่อ timeout ให้เปิด inbound TCP `webPort` ใน firewall สำหรับ subnet ของ LAN เท่านั้น
+
+การเปิดเว็บกับการเปิด KitsServer TCP เป็นคนละ listener. ถ้าต้องการใช้ `kits client ping` หรือ KitsClient จากอุปกรณ์อื่น ให้เลือก `[9] Configure KitsServer TCP bind` แล้วเลือก `[1]` เพื่อ bind `serverHost` เป็น `0.0.0.0`; restart server หลังเปลี่ยนค่า. บนอุปกรณ์ client ตั้ง `targetHost` เป็น IP/DNS ของ NAS และ `targetPort` ให้ตรงกับ `serverPort` (ปกติ `6000`). การ ping แบบ ICMP ไม่ได้ทดสอบ TCP port นี้
+
+ใน LAN ให้ firewall อนุญาต TCP `serverPort` จาก subnet ที่เชื่อถือได้. หากต้องการเข้าจาก Internet เพิ่มเติม ต้องตั้ง static/reserved LAN IP ให้ NAS, ทำ port forwarding ของ TCP `serverPort` ที่ router ไปยัง NAS, เปิด firewall อย่างจำกัด และใช้ public IP หรือ DDNS เป็น `targetHost` บนอุปกรณ์ client; KitsHub ไม่ได้ตั้งค่า router/NAT ให้เอง. อย่าเปิดพอร์ตให้สาธารณะเกินจำเป็น
+
+เมื่อ `webTlsEnabled` เป็น `false` server จะไม่ยอม bind เว็บกับ address ที่ไม่ใช่ loopback. config เก่าจะถูก migrate ครั้งเดียวเป็น LAN bind (`configVersion: 2`); ผู้ใช้ยังตั้ง `serverHost`/`webHost` เป็น `127.0.0.1` ภายหลังได้เอง. การ bind `0.0.0.0` รับทุก interface จึงควรจำกัด firewall และระวังการทำ port-forward สู่ Internet:
 
 1. สร้าง/ติดตั้ง PKCS12 keystore ที่เหมาะกับ host name และ certificate ของระบบ
 2. ตั้ง `webTlsEnabled` เป็น `true`, กำหนด `webKeyStore` และตั้ง `KITSHUB_WEB_KEYSTORE_PASSWORD`
@@ -279,7 +287,9 @@ Content-Type: application/json
 | `data/collaboration/` | issues, comments, pulls, reviews และ notifications |
 | `data/tmp/` | temporary workspaces สำหรับ Git operations |
 | `config/` | config ในเครื่องและกุญแจที่ใช้กับ client/server |
-| `logs/audit.jsonl` | audit events; หมุนไฟล์เมื่อถึงขนาดที่กำหนด |
+| `logs/main.log` | SQLog events ของ server |
+| `logs/audit.jsonl` | audit events ของการกระทำ |
+| `logs/archive/` | SQLog archives เมื่อเปิด `SaveLastLog` และ log ถึงขนาดกำหนด |
 
 คำสั่ง backup รวม `data/` และ `config/` ไว้ใน ZIP; อย่าวาง archive ใน repository สำหรับ push และอย่าแชร์ archive สาธารณะ เพราะมีฐานข้อมูลผู้ใช้และกุญแจประจำเครื่อง ตรวจสอบการกู้คืนโดย restore ไปยัง directory ใหม่และปกป้องสำเนาสำรองด้วยสิทธิ์ไฟล์/การเข้ารหัสที่เหมาะสม
 
@@ -295,11 +305,13 @@ javac -d .\bin -encoding UTF-8 -cp ".\bin;.\libs" .\test\*.java
 java -cp ".\bin;.\libs" KitsRepositoryStoreTest
 java -cp ".\bin;.\libs" KitsGitStoreTest
 java -cp ".\bin;.\libs" KitsOperationsTest
+java -cp ".\bin;.\libs" KitsBootstrapTest
+java -cp ".\bin;.\libs" KitsTlsBootstrapTest
 java -cp ".\bin;.\libs" KitsRepositoryIntegrationTest
 java -cp ".\bin;.\libs" KitsWebIntegrationTest
 ```
 
-`KitsWebIntegrationTest` ทดสอบเว็บ API และ Git HTTP workflow; `KitsRepositoryIntegrationTest` ทดสอบ encrypted TCP workflow. Integration tests เปิด server ชั่วคราวและใช้ temporary directories.
+`KitsBootstrapTest` ทดสอบ config เริ่มต้นและการ migrate bind; `KitsTlsBootstrapTest` ทดสอบ keystore, HTTPS และ SQLog; `KitsWebIntegrationTest` ทดสอบเว็บ API และ Git HTTP workflow; `KitsRepositoryIntegrationTest` ทดสอบ encrypted TCP workflow และ bind ทุก interface. Integration tests เปิด server ชั่วคราวและใช้ temporary directories.
 
 ## ความปลอดภัยและข้อจำกัด
 
@@ -315,7 +327,7 @@ java -cp ".\bin;.\libs" KitsWebIntegrationTest
 
 | อาการ | แนวทางตรวจสอบ |
 | --- | --- |
-| `config/config.json` not found | คัดลอก `config/config.example.json` เป็น `config/config.json` |
+| `config/config.json` not found | server สร้าง config เริ่มต้นเอง; ถ้าต้องการเริ่มจาก template ให้คัดลอก `config/config.example.json` |
 | `git` หรือ `git-http-backend` not found | ตรวจ `git --version`; หาก backend ไม่ถูกพบ ให้ตั้ง `gitHttpBackend` เป็นพาธเต็ม |
 | เว็บเริ่มไม่ได้เพราะ port ถูกใช้งาน | ตรวจ process ที่ใช้ `webPort`/`serverPort` หรือเปลี่ยน port ใน config |
 | bind เว็บนอก localhost แต่ TLS ปิด | เปิด TLS และกำหนด keystore ก่อนเปลี่ยน `webHost` |

@@ -18,6 +18,92 @@ pause() {
     read -rp "Press Enter to continue..."
 }
 
+lan_ipv4_addresses() {
+    local address
+    for address in $(hostname -I 2>/dev/null || true); do
+        if [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && "$address" != 127.* ]]; then
+            printf '%s\n' "$address"
+        fi
+    done
+}
+
+show_lan_access() {
+    local port
+    port="$(python3 - "$CONFIG/config.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as config_file:
+    config = json.load(config_file)
+print(config.get("webPort", 8080))
+PY
+)"
+
+    local address
+    while IFS= read -r address; do
+        [ -n "$address" ] && echo "[Info] LAN URL: https://$address:$port"
+    done < <(lan_ipv4_addresses)
+
+    echo "[Info] If LAN clients time out, allow inbound TCP port $port in the Debian firewall."
+}
+
+configure_tcp_bind() {
+    echo
+    echo "=== Configure KitsServer TCP Bind ==="
+    echo " [1] Listen on all interfaces (LAN/Internet)"
+    echo " [2] Listen on this device only"
+    echo
+    read -rp "Select > " choice
+
+    local host
+    case "$choice" in
+        1) host="0.0.0.0" ;;
+        2) host="127.0.0.1" ;;
+        *) echo "[Error] Invalid selection."; return 1 ;;
+    esac
+
+    backup_config
+    python3 - "$CONFIG/config.json" "$host" <<'PY'
+import json
+import os
+import sys
+import tempfile
+
+path, host = sys.argv[1:]
+with open(path, encoding="utf-8") as config_file:
+    config = json.load(config_file)
+if not isinstance(config, dict):
+    raise SystemExit("Config root must be a JSON object")
+config["serverHost"] = host
+directory = os.path.dirname(path)
+fd, temporary_path = tempfile.mkstemp(dir=directory)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as config_file:
+        json.dump(config, config_file, indent=4, ensure_ascii=False)
+        config_file.write("\n")
+    os.chmod(temporary_path, 0o600)
+    os.replace(temporary_path, path)
+except BaseException:
+    if os.path.exists(temporary_path):
+        os.unlink(temporary_path)
+    raise
+PY
+    chmod 600 "$CONFIG/config.json"
+
+    local port
+    port="$(python3 - "$CONFIG/config.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as config_file:
+    print(json.load(config_file).get("serverPort", 6000))
+PY
+)"
+    echo "[Success] KitsServer will bind to $host:$port after restart."
+    echo "[Info] Remote clients must set targetHost to this NAS address."
+    echo "[Info] Allow inbound TCP port $port in the firewall/router only for intended clients."
+}
+
 backup_config() {
     local FILE="$CONFIG/config.json"
 
@@ -102,6 +188,12 @@ generate_keystore() {
 create_keystore() {
     local PASS="$1"
     local TEMP="$CONFIG/web-keystore.tmp.p12"
+    local SAN="DNS:localhost,IP:127.0.0.1"
+    local address
+    while IFS= read -r address; do
+        [ -n "$address" ] && SAN+=",IP:$address"
+    done < <(lan_ipv4_addresses)
+
     rm -f "$TEMP"
 
     keytool -genkeypair \
@@ -113,7 +205,8 @@ create_keystore() {
         -keystore "$TEMP" \
         -storepass "$PASS" \
         -keypass "$PASS" \
-        -dname "CN=localhost, OU=KitsHub, O=KitsHub, L=Local, ST=Local, C=TH"
+        -dname "CN=KitsHub, OU=KitsHub, O=KitsHub, L=Local, ST=Local, C=TH" \
+        -ext "SAN=$SAN"
 
     chmod 600 "$TEMP"
     mv -f "$TEMP" "$KEYSTORE"
@@ -144,6 +237,7 @@ configure_tls() {
     update_config true "config/web-keystore.p12" "$PASS"
 
     echo "[Success] TLS configuration updated."
+    show_lan_access
 }
 
 enable_tls() {
@@ -166,6 +260,7 @@ enable_tls() {
     backup_config
     update_config true "config/web-keystore.p12" "$PASS"
     echo "[Success] Keystore generated and TLS enabled."
+    show_lan_access
 }
 
 verify_keystore() {
@@ -257,6 +352,17 @@ while true; do
     else
         echo " Keystore: missing (option 4 can generate it)"
     fi
+    if [ -f "$CONFIG/config.json" ]; then
+        server_host="$(python3 - "$CONFIG/config.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as config_file:
+    print(json.load(config_file).get("serverHost", "127.0.0.1"))
+PY
+)"
+        echo " KitsServer TCP bind: $server_host"
+    fi
     echo
     echo " [1] Generate Keystore"
     echo " [2] Configure TLS"
@@ -266,6 +372,7 @@ while true; do
     echo " [6] Backup Configuration"
     echo " [7] Restore Configuration"
     echo " [8] Remove Keystore"
+    echo " [9] Configure KitsServer TCP bind"
     echo " [0] Exit"
     echo
 
@@ -280,6 +387,7 @@ while true; do
         6) backup_all ;;
         7) restore_config ;;
         8) remove_keystore ;;
+        9) configure_tcp_bind ;;
         0) exit 0 ;;
         *) echo "[Error] Invalid option." ;;
     esac

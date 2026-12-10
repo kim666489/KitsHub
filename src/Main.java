@@ -1,6 +1,7 @@
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.file.*;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -9,6 +10,7 @@ import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 
 import sqlog.SQLog;
+import sqlog.SQLogError;
 import sqlog.SQLogEngine;
 
 class PathObject {
@@ -31,6 +33,53 @@ public class Main {
 
     // ใช้ Json.JsonObject แทน Map เดิม
     static Json.JsonObject MainConfig = new Json.JsonObject();
+    private static boolean loggingReady;
+
+    private static Json.JsonObject defaultConfig() {
+        return new Json.JsonObject()
+                .put("configVersion", 2)
+                .put("debug", false)
+                .put("targetHost", "127.0.0.1")
+                .put("targetPort", 6000)
+                .put("serverHost", "0.0.0.0")
+                .put("serverPort", 6000)
+                .put("MaxUserThread", 10)
+                .put("webHost", "0.0.0.0")
+                .put("webPort", 8080)
+                .put("webThreads", 8)
+                .put("webTlsEnabled", true)
+                .put("webKeyStore", "")
+                .put("webKeyStoreType", "PKCS12")
+                .put("webKeyStorePassword", "")
+                .put("gitHttpBackend", "")
+                .put("maxTransferBytes", KitsServer.MAX_UPLOAD);
+    }
+
+    private static void writeConfig(Path configPath, Json.JsonObject config) throws IOException {
+        Path temporary = Files.createTempFile(configPath.getParent(), "config-", ".tmp");
+        try {
+            Files.writeString(temporary, config.toString(4), StandardCharsets.UTF_8);
+            setPrivatePermissions(temporary);
+            try {
+                Files.move(temporary, configPath, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, configPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        setPrivatePermissions(configPath);
+    }
+
+    private static void setPrivatePermissions(Path path) throws IOException {
+        try {
+            Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions
+                    .fromString("rw-------"));
+        } catch (UnsupportedOperationException ignored) {
+            // Windows does not expose POSIX permission bits.
+        }
+    }
 
     static String input(String prompt) {
         System.out.print(prompt);
@@ -59,12 +108,17 @@ public class Main {
     // อ่าน config/config.json แล้ว parse เข้า MainConfig
     static void ReadConfig() throws IOException {
         Path configPath = MotherPath.resolve("config").resolve("config.json");
+        Files.createDirectories(configPath.getParent());
         if (!Files.exists(configPath)) {
-            throw new IOException("Unable to read configuration file: " + configPath);
+            MainConfig = defaultConfig();
+            writeConfig(configPath, MainConfig);
+            logMainInfo("config", "Created LAN-ready default configuration at " + configPath);
+            System.out.println("[Log] Created default LAN server configuration: " + configPath);
+            return;
         }
         String raw = Files.readString(configPath);
         if (raw.isBlank()) {
-            return; // ไฟล์ว่าง ใช้ค่าเริ่มต้น (object ว่าง)
+            throw new IOException("Configuration file is empty: " + configPath);
         }
         Object parsed;
         try {
@@ -76,6 +130,49 @@ public class Main {
             throw new IOException("config.json must be a JSON object: " + configPath);
         }
         MainConfig = (Json.JsonObject) parsed;
+
+        Json.JsonObject defaults = defaultConfig();
+        int originalVersion = MainConfig.optInt("configVersion", 0);
+        boolean changed = false;
+        for (var entry : defaults) {
+            if (!MainConfig.has(entry.getKey())) {
+                MainConfig.put(entry.getKey(), entry.getValue());
+                changed = true;
+            }
+        }
+        if (originalVersion < 2) {
+            if ("127.0.0.1".equals(MainConfig.optString("serverHost", ""))) {
+                MainConfig.put("serverHost", "0.0.0.0");
+                changed = true;
+            }
+            if (MainConfig.optBoolean("webTlsEnabled", false)
+                    && "127.0.0.1".equals(MainConfig.optString("webHost", ""))) {
+                MainConfig.put("webHost", "0.0.0.0");
+                changed = true;
+            }
+            MainConfig.put("configVersion", 2);
+            changed = true;
+        }
+        if (changed) {
+            writeConfig(configPath, MainConfig);
+            logMainInfo("config", "Updated configuration defaults and LAN bind settings");
+        }
+    }
+
+    private static void logMainInfo(String category, String message) throws IOException {
+        SQLogError result = SQLog.logInfo(category, message);
+        if (result != SQLogError.SUCCESS) throw new IOException("SQLog write failed: " + result);
+    }
+
+    private static void initializeLogging() throws IOException {
+        Path logDirectory = MotherPath.resolve("logs");
+        Files.createDirectories(logDirectory);
+        SQLogError result = SQLog.loadLogs(logDirectory);
+        if (result != SQLogError.SUCCESS) {
+            throw new IOException("Unable to initialize SQLog in " + logDirectory + ": " + result);
+        }
+        loggingReady = true;
+        logMainInfo("Main", "KitsHub process started");
     }
 
     // อาร์กิวเมนต์จาก command line จะเขียนทับค่าที่อ่านมาจาก config.json
@@ -180,6 +277,7 @@ public class Main {
             server.MotherPath = MotherPath;
             server.executor = Executors.newFixedThreadPool(MainConfig.getInt("MaxUserThread"));
             System.out.println("[Log] Running server...");
+            logMainInfo("Main", "Starting KitsHub TCP and web servers");
             server.run();
             return;
         }
@@ -223,6 +321,7 @@ public class Main {
         CurrentPath = Paths.get("").toAbsolutePath();
 
         try {
+            initializeLogging();
             ReadConfig();
             List<String> arg = emitConfig(args);
             if (MainConfig.optBoolean("debug", false)) {
@@ -230,6 +329,9 @@ public class Main {
             }
             mainExecute(arg);
         } catch (Exception e) {
+            if (loggingReady && SQLog.logError("Main", e.toString()) != SQLogError.SUCCESS) {
+                System.err.println("[Error] SQLog write failed while recording startup error");
+            }
             System.err.println("[Error] " + e.getMessage());
             System.exit(1);
         }

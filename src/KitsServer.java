@@ -26,9 +26,22 @@ public class KitsServer {
 
     static final long MAX_UPLOAD = 1L << 30; // 1 GB
 
+    private static void writeLog(String level, String category, String message) {
+        sqlog.SQLogError result = switch (level) {
+            case "WARN" -> SQLog.logWarn(category, message);
+            case "ERROR" -> SQLog.logError(category, message);
+            case "DEBUG" -> SQLog.logDebug(category, message);
+            default -> SQLog.logInfo(category, message);
+        };
+        if (result != SQLogError.SUCCESS) {
+            System.err.println("[Error] SQLog write failed: " + result);
+        }
+        System.out.println("[" + level + "] " + message);
+    }
+
     void ClientHandle(Socket socket) {
         String who = socket.getInetAddress() + ":" + socket.getPort();
-        System.out.println("[Log] Client connect " + who);
+        writeLog("INFO", "tcp.connection", "Client connect " + who);
         try (KitsProtocol.Channel ch = new KitsProtocol.Channel(socket)) {
             socket.setSoTimeout(30_000); // กัน handshake ค้าง
 
@@ -36,38 +49,38 @@ public class KitsServer {
                 KitsProtocol.Plain f = ch.recvPlain();
                 switch (f.op) {
                     case KitsProtocol.OP_PING:
-                        System.out.println("[Log] " + who + " ping");
+                        writeLog("INFO", "tcp.ping", who + " ping");
                         ch.sendPlain(KitsProtocol.OP_PONG, new byte[0]);
                         break;
 
                     case KitsProtocol.OP_REGISTER:
                         KitsProtocol.serverRegister(ch, f.payload, serverKeys, users);
                         audit.record("anonymous", "account.register", "success");
-                        System.out.println("[Log] " + who + " registered");
+                        writeLog("INFO", "tcp.register", who + " registered");
                         return;
 
                     case KitsProtocol.OP_LOGIN:
                         String user = KitsProtocol.serverLogin(ch, f.payload, serverKeys, users);
                         audit.record(user, "tcp.login", "success");
-                        System.out.println("[Log] " + who + " login as " + user);
+                        writeLog("INFO", "tcp.login", who + " login as " + user);
                         socket.setSoTimeout(300_000);
                         SessionLoop(ch, user);
                         return;
 
                     default:
-                        System.out.println("[Log] " + who + " unknown op " + f.op);
+                        writeLog("WARN", "tcp.protocol", who + " unknown op " + f.op);
                         return;
                 }
             }
         } catch (EOFException e) {
-            System.out.println("[Log] Client disconnect " + who);
+            writeLog("INFO", "tcp.connection", "Client disconnect " + who);
         } catch (KitsProtocol.AuthException e) {
             try {
                 audit.record("anonymous", "tcp.authentication", "denied");
             } catch (java.io.IOException auditError) {
                 e.addSuppressed(auditError);
             }
-            System.out.println("[Auth] " + who + " rejected: " + e.getMessage());
+            writeLog("WARN", "tcp.authentication", who + " rejected: " + e.getMessage());
         } catch (Exception e) {
             // error ของ client เดียว ไม่ควรทำให้ทั้ง server ดับ
             try {
@@ -75,7 +88,7 @@ public class KitsServer {
             } catch (java.io.IOException auditError) {
                 e.addSuppressed(auditError);
             }
-            System.out.println("[Error] " + who + " " + e);
+            writeLog("ERROR", "tcp.client", who + " " + e);
         }
     }
 
@@ -98,7 +111,7 @@ public class KitsServer {
                     try (OutputStream o = Files.newOutputStream(dir.resolve(name))) {
                         n = ch.recvBig(o, MAX_UPLOAD);
                     }
-                    System.out.println("[Log] " + user + " uploaded " + name + " (" + n + " bytes)");
+                    writeLog("INFO", "tcp.upload", user + " uploaded " + name + " (" + n + " bytes)");
                     ch.sendNormal("OK");
                     break;
                 }
@@ -312,6 +325,13 @@ public class KitsServer {
     }
 
     public void run() throws Exception {
+        Path logDirectory = MotherPath.resolve("logs");
+        Files.createDirectories(logDirectory);
+        SQLogError logStatus = SQLog.loadLogs(logDirectory);
+        if (logStatus != SQLogError.SUCCESS) {
+            throw new java.io.IOException("Unable to initialize SQLog: " + logStatus);
+        }
+        writeLog("INFO", "server.startup", "Starting KitsHub services");
         Path cfg = MotherPath.resolve("config");
         serverKeys = KitsProtocol.loadOrCreateServerKeys(cfg);
         users = new KitsProtocol.UserStore(MotherPath.resolve("data").resolve("users.db"));
@@ -332,12 +352,14 @@ public class KitsServer {
         try (ServerSocket server = new ServerSocket(
                 MainConfig.getInt("serverPort"), 50, InetAddress.getByName(bindHost))) {
             webServer.start();
-            System.out.println("[Log] KitsServer listening on " + server.getLocalPort());
+            writeLog("INFO", "server.listen", "KitsServer listening on "
+                    + server.getInetAddress().getHostAddress() + ":" + server.getLocalPort());
             while (Running) {
                 Socket socket = server.accept();
                 executor.submit(() -> ClientHandle(socket));
             }
         } finally {
+            writeLog("INFO", "server.shutdown", "KitsHub services stopped");
             dispose();
         }
     }
