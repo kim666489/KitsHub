@@ -226,6 +226,8 @@ restore ต้องระบุ destination directory ที่ยังไม�
 
 ตั้ง password ของ keystore ผ่าน environment variable `KITSHUB_WEB_KEYSTORE_PASSWORD` ได้ โดยค่านี้มีลำดับความสำคัญเหนือ `webKeyStorePassword` ในไฟล์ config
 
+สำหรับ Linux ใช้ `bash setupTLS.sh` เพื่อเปิด TLS ผ่านเมนูจัดการสอดคล้องกับ `config/config.json` ของ KitsHub. เลือก `[4] Enable TLS` เพื่อสร้าง keystore ให้อัตโนมัติหากยังไม่มี แล้วตั้งค่า TLS และ `webHost` เป็น `0.0.0.0`; เมื่อปิด TLS จะคืน `webHost` เป็น `127.0.0.1` เพื่อไม่เปิด plain HTTP ออกเครือข่าย
+
 เมื่อ `webTlsEnabled` เป็น `false` server จะไม่ยอม bind เว็บกับ address ที่ไม่ใช่ loopback. หากต้องการเปิดให้เครื่องอื่นเชื่อมต่อ:
 
 1. สร้าง/ติดตั้ง PKCS12 keystore ที่เหมาะกับ host name และ certificate ของระบบ
