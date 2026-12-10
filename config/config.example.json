@@ -1,0 +1,17 @@
+{
+    "debug": false,
+    "targetHost": "127.0.0.1",
+    "targetPort": 6000,
+    "serverHost": "127.0.0.1",
+    "serverPort": 6000,
+    "MaxUserThread": 10,
+    "webHost": "127.0.0.1",
+    "webPort": 8080,
+    "webThreads": 8,
+    "webTlsEnabled": false,
+    "webKeyStore": "",
+    "webKeyStoreType": "PKCS12",
+    "webKeyStorePassword": "",
+    "gitHttpBackend": "",
+    "maxTransferBytes": 1073741824
+}

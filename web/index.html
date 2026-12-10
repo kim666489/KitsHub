@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KitsHub</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { max-width: 1050px; margin: 2rem auto; padding: 0 1rem; }
+    header, .row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    main { display: grid; grid-template-columns: minmax(230px, 1fr) 2fr; gap: 1.5rem; }
+    section, article { border: 1px solid #8886; border-radius: 8px; padding: 1rem; margin: 0 0 1rem; }
+    input, textarea, select, button { box-sizing: border-box; font: inherit; margin: .25rem 0; padding: .55rem; width: 100%; }
+    button { cursor: pointer; }
+    .inline { display: flex; gap: .5rem; }
+    .inline > * { flex: 1; }
+    .muted { opacity: .7; }
+    .hidden { display: none; }
+    #message { min-height: 1.5em; }
+    @media (max-width: 700px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div><h1>KitsHub</h1><p class="muted">พื้นที่เก็บโค้ดและทำงานร่วมกันในเครื่อง</p></div>
+    <button id="logout" class="hidden" style="width:auto">ออกจากระบบ</button>
+  </header>
+  <p id="message" role="status"></p>
+
+  <section id="login">
+    <h2>เข้าสู่ระบบ</h2>
+    <form id="login-form">
+      <label>ชื่อผู้ใช้<input name="username" autocomplete="username" required></label>
+      <label>รหัสผ่าน<input name="password" type="password" autocomplete="current-password" required></label>
+      <button>เข้าสู่ระบบ</button>
+    </form>
+  </section>
+
+  <main id="workspace" class="hidden">
+    <aside>
+      <section>
+        <h2>Repositories</h2>
+        <form id="repo-form">
+          <label>ชื่อ repository<input name="name" maxlength="64" required></label>
+          <label>การเข้าถึง
+            <select name="visibility"><option value="private">ส่วนตัว</option><option value="public">สาธารณะ</option></select>
+          </label>
+          <button>สร้าง repository</button>
+        </form>
+        <div id="repositories"></div>
+      </section>
+      <section>
+        <h2>การแจ้งเตือน</h2>
+        <button id="load-notifications">โหลดการแจ้งเตือน</button>
+        <div id="notifications"></div>
+      </section>
+    </aside>
+    <div>
+      <section id="repo-detail">
+        <h2>เลือก repository</h2>
+        <p class="muted">เลือก repository เพื่อดู issues และ pull requests</p>
+        <div id="repo-info"></div>
+        <h3>ไฟล์</h3>
+        <div id="files"></div>
+        <h3>ประวัติ commit ล่าสุด</h3>
+        <div id="commits"></div>
+        <div id="owner-controls" class="hidden">
+          <form id="visibility-form" class="inline">
+            <select name="visibility"><option value="private">ส่วนตัว</option><option value="public">สาธารณะ</option></select>
+            <button>บันทึกการเข้าถึง</button>
+          </form>
+          <form id="collaborator-form">
+            <h3>เพิ่มสมาชิก</h3>
+            <div class="inline">
+              <input name="username" placeholder="ชื่อผู้ใช้" required>
+              <select name="role"><option value="reader">อ่าน</option><option value="writer">เขียน</option></select>
+            </div>
+            <button>เพิ่ม/ปรับสิทธิ์</button>
+          </form>
+          <form id="rename-form" class="inline">
+            <input name="name" placeholder="ชื่อใหม่" maxlength="64" required>
+            <button>เปลี่ยนชื่อ</button>
+          </form>
+          <button id="delete-repo">ลบ repository</button>
+        </div>
+        <div id="collaborators"></div>
+      </section>
+      <section>
+        <h2>Issues</h2>
+        <form id="issue-form">
+          <input name="title" placeholder="หัวข้อ" maxlength="200" required>
+          <textarea name="body" placeholder="รายละเอียด"></textarea>
+          <button>เปิด issue</button>
+        </form>
+        <div id="issues"></div>
+      </section>
+      <section>
+        <h2>Pull requests</h2>
+        <form id="pull-form">
+          <input name="title" placeholder="หัวข้อ" maxlength="200" required>
+          <textarea name="body" placeholder="รายละเอียด"></textarea>
+          <div class="inline">
+            <input name="sourceBranch" placeholder="สาขาต้นทาง" required>
+            <input name="targetBranch" placeholder="สาขาปลายทาง" value="main" required>
+          </div>
+          <button>เปิด pull request</button>
+        </form>
+        <div id="pulls"></div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const tokenKey = "kitshub-token";
+    let selectedRepo = null;
+    let currentUser = null;
+    const message = (text) => { document.querySelector("#message").textContent = text; };
+    const api = async (path, method = "GET", data = undefined) => {
+      const headers = { "Content-Type": "application/json" };
+      const token = sessionStorage.getItem(tokenKey);
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const response = await fetch(path, {
+        method, headers, body: data === undefined ? undefined : JSON.stringify(data)
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      return payload;
+    };
+    const showWorkspace = (active) => {
+      document.querySelector("#login").classList.toggle("hidden", active);
+      document.querySelector("#workspace").classList.toggle("hidden", !active);
+      document.querySelector("#logout").classList.toggle("hidden", !active);
+    };
+    const card = (title, detail) => {
+      const article = document.createElement("article");
+      const heading = document.createElement("strong");
+      heading.textContent = title;
+      const text = document.createElement("p");
+      text.textContent = detail;
+      article.append(heading, text);
+      return article;
+    };
+    async function loadRepositories() {
+      const entries = await api("/api/repos");
+      const list = document.querySelector("#repositories");
+      list.replaceChildren();
+      for (const repo of entries) {
+        const button = document.createElement("button");
+        button.textContent = `${repo.id} (${repo.visibility})`;
+        button.addEventListener("click", () => selectRepository(repo));
+        list.append(button);
+      }
+    }
+    async function selectRepository(repo) {
+      selectedRepo = repo;
+      document.querySelector("#repo-info").textContent = `${repo.id} · ${repo.visibility}`;
+      const ownerControls = document.querySelector("#owner-controls");
+      ownerControls.classList.toggle("hidden", repo.owner !== currentUser);
+      ownerControls.querySelector('[name="visibility"]').value = repo.visibility;
+      const collaborators = document.querySelector("#collaborators");
+      collaborators.replaceChildren();
+      for (const [username, role] of Object.entries(repo.collaborators || {})) {
+        collaborators.append(card(username, role));
+      }
+      const base = `/api/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+      const [issues, pulls, files, commits] = await Promise.all([
+        api(`${base}/issues`), api(`${base}/pulls`), api(`${base}/files`), api(`${base}/commits`)
+      ]);
+      document.querySelector("#files").replaceChildren(...files.map((file) => card(file, "")));
+      document.querySelector("#commits").replaceChildren(...commits.map((commit) =>
+        card(commit.subject, `${commit.hash.slice(0, 10)} · ${commit.author} · ${commit.committedAt}`)
+      ));
+      const issueList = document.querySelector("#issues");
+      const pullList = document.querySelector("#pulls");
+      issueList.replaceChildren(...issues.map((item) => {
+        const panel = card(`#${item.id} ${item.title}`, `${item.state} · ${item.author}\n${item.body}`);
+        const form = document.createElement("form");
+        form.innerHTML = '<input name="body" placeholder="เขียนความเห็น" required><button>ส่งความเห็น</button>';
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const body = new FormData(form).get("body");
+          try {
+            await api(`${base}/issues/${item.id}/comments`, "POST", { body });
+            await selectRepository(selectedRepo);
+          } catch (error) { message(error.message); }
+        });
+        panel.append(form);
+        for (const comment of item.comments || []) {
+          panel.append(card(comment.author, comment.body));
+        }
+        return panel;
+      }));
+      pullList.replaceChildren(...pulls.map((item) => {
+        const panel = card(`#${item.id} ${item.title}`, `${item.sourceBranch} → ${item.targetBranch} · ${item.state}\n${item.body}`);
+        const form = document.createElement("form");
+        form.innerHTML = '<div class="inline"><select name="decision"><option value="comment">ความเห็น</option><option value="approve">อนุมัติ</option><option value="changes_requested">ขอแก้ไข</option></select><input name="body" placeholder="รายละเอียด"></div><button>ส่ง review</button>';
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const data = new FormData(form);
+          try {
+            await api(`${base}/pulls/${item.id}/reviews`, "POST", {
+              decision: data.get("decision"), body: data.get("body")
+            });
+            await selectRepository(selectedRepo);
+          } catch (error) { message(error.message); }
+        });
+        panel.append(form);
+        for (const review of item.reviews || []) {
+          panel.append(card(`${review.author} · ${review.decision}`, review.body));
+        }
+        return panel;
+      }));
+      message(`เปิด ${repo.id}`);
+    }
+    document.querySelector("#login-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const formElement = event.currentTarget;
+      try {
+        const form = new FormData(formElement);
+        const session = await api("/api/login", "POST", {
+          username: form.get("username"), password: form.get("password")
+        });
+        sessionStorage.setItem(tokenKey, session.token);
+        currentUser = session.username;
+        showWorkspace(true);
+        await loadRepositories();
+        message(`เข้าสู่ระบบเป็น ${session.username}`);
+      } catch (error) { message(error.message); }
+      formElement.reset();
+    });
+    document.querySelector("#logout").addEventListener("click", async () => {
+      try {
+        await api("/api/logout", "POST", {});
+        sessionStorage.removeItem(tokenKey);
+        currentUser = null;
+        showWorkspace(false);
+        message("ออกจากระบบแล้ว");
+      } catch (error) { message(error.message); }
+    });
+    document.querySelector("#visibility-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!selectedRepo) return;
+      const visibility = new FormData(event.currentTarget).get("visibility");
+      try {
+        const base = `/api/repos/${selectedRepo.owner}/${selectedRepo.name}`;
+        await api(`${base}/visibility`, "PUT", { visibility });
+        await loadRepositories();
+        await selectRepository({ ...selectedRepo, visibility });
+      } catch (error) { message(error.message); }
+    });
+    document.querySelector("#collaborator-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!selectedRepo) return;
+      const formElement = event.currentTarget;
+      const data = new FormData(formElement);
+      try {
+        const base = `/api/repos/${selectedRepo.owner}/${selectedRepo.name}`;
+        await api(`${base}/collaborators/${data.get("username")}`, "PUT", { role: data.get("role") });
+        await selectRepository(await api(base));
+        formElement.reset();
+      } catch (error) { message(error.message); }
+    });
+    document.querySelector("#rename-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!selectedRepo) return;
+      const name = new FormData(event.currentTarget).get("name");
+      try {
+        const base = `/api/repos/${selectedRepo.owner}/${selectedRepo.name}`;
+        const repo = await api(base, "PATCH", { name });
+        await loadRepositories();
+        await selectRepository(repo);
+      } catch (error) { message(error.message); }
+    });
+    document.querySelector("#delete-repo").addEventListener("click", async () => {
+      if (!selectedRepo || !confirm(`ลบ ${selectedRepo.id}?`)) return;
+      try {
+        await api(`/api/repos/${selectedRepo.owner}/${selectedRepo.name}`, "DELETE");
+        selectedRepo = null;
+        document.querySelector("#repo-info").textContent = "เลือก repository";
+        await loadRepositories();
+      } catch (error) { message(error.message); }
+    });
+    document.querySelector("#repo-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const formElement = event.currentTarget;
+      const form = new FormData(formElement);
+      try {
+        await api("/api/repos", "POST", { name: form.get("name"), visibility: form.get("visibility") });
+        formElement.reset();
+        await loadRepositories();
+        message("สร้าง repository แล้ว");
+      } catch (error) { message(error.message); }
+    });
+    document.querySelector("#issue-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!selectedRepo) return message("เลือก repository ก่อน");
+      const formElement = event.currentTarget;
+      const form = new FormData(formElement);
+      const base = `/api/repos/${selectedRepo.owner}/${selectedRepo.name}/issues`;
+      try {
+        await api(base, "POST", { title: form.get("title"), body: form.get("body") });
+        formElement.reset();
+        await selectRepository(selectedRepo);
+      } catch (error) { message(error.message); }
+    });
+    document.querySelector("#pull-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!selectedRepo) return message("เลือก repository ก่อน");
+      const formElement = event.currentTarget;
+      const form = new FormData(formElement);
+      const base = `/api/repos/${selectedRepo.owner}/${selectedRepo.name}/pulls`;
+      try {
+        await api(base, "POST", {
+          title: form.get("title"), body: form.get("body"),
+          sourceBranch: form.get("sourceBranch"), targetBranch: form.get("targetBranch")
+        });
+        formElement.reset();
+        await selectRepository(selectedRepo);
+      } catch (error) { message(error.message); }
+    });
+    document.querySelector("#load-notifications").addEventListener("click", async () => {
+      try {
+        const items = await api("/api/notifications");
+        const list = document.querySelector("#notifications");
+        list.replaceChildren(...items.map((item) => card(item.type, `${item.repository}: ${item.message}`)));
+      } catch (error) { message(error.message); }
+    });
+    if (sessionStorage.getItem(tokenKey)) {
+      showWorkspace(true);
+      api("/api/me").then((session) => {
+        currentUser = session.username;
+        return loadRepositories();
+      }).catch(() => {
+        sessionStorage.removeItem(tokenKey);
+        showWorkspace(false);
+      });
+    }
+  </script>
+</body>
+</html>

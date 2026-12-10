@@ -1,0 +1,37 @@
+# Compiled output
+/bin/
+/build/
+/out/
+/target/
+*.class
+
+# Local runtime data, repositories, and audit logs
+/data/
+/logs/
+*.log
+*.tmp
+
+# Local config and generated identity/key material
+/config/config.json
+/config/identity.properties
+/config/*.key
+/config/*.p12
+/config/*.pfx
+/config/*.jks
+/config/*.keystore
+/config/*.pem
+/client_private.key
+/client_public.key
+/server_private.key
+/server_public.key
+/identity.properties
+/profile.json
+
+# Local backup archives
+/backups/
+/kitshub-backup*.zip
+*-backup.zip
+
+# OS metadata
+.DS_Store
+Thumbs.db
